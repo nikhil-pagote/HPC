@@ -1,0 +1,8 @@
+*.sif
+*.tar
+*.img
+logs/
+__pycache__/
+*.pyc
+.env
+.claude/settings.local.json

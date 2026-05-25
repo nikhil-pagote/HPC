@@ -1,0 +1,268 @@
+# SLURM Cluster — Podman Play Kube Manifest
+#
+# Build image first:  podman build -t slurm-lab:latest -f Dockerfile.slurm .
+# Deploy:             podman play kube slurm-cluster.yaml
+# Teardown:           podman play kube slurm-cluster.yaml --down
+#
+# Each Pod gets its own hostname matching its name.
+# Pods resolve each other by name via Podman's aardvark-dns (netavark network).
+# Startup ordering is handled by wait-loops in scripts/docker-entrypoint.sh.
+
+# ── Persistent Volumes ────────────────────────────────────────────────────────
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mariadb-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: munge-key
+spec:
+  accessModes: [ReadWriteMany]
+  resources:
+    requests:
+      storage: 1Mi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: slurm-logs
+spec:
+  accessModes: [ReadWriteMany]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: shared-jobs
+spec:
+  accessModes: [ReadWriteMany]
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: slurmctld-state
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+
+# ── Munge Key Init (runs once, then exits) ────────────────────────────────────
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: munge-init
+  labels:
+    app: slurm-cluster
+    role: init
+spec:
+  restartPolicy: Never
+  hostname: munge-init
+  containers:
+    - name: munge-init
+      image: localhost/slurm-lab:latest
+      command: ["/bin/bash", "-c"]
+      args:
+        - |
+          if [ ! -f /etc/munge/munge.key ]; then
+            dd if=/dev/urandom of=/etc/munge/munge.key bs=1024 count=1
+            chmod 400 /etc/munge/munge.key
+            chown munge:munge /etc/munge/munge.key
+            echo "Munge key generated."
+          else
+            echo "Munge key already exists."
+          fi
+      volumeMounts:
+        - name: munge-key
+          mountPath: /etc/munge
+  volumes:
+    - name: munge-key
+      persistentVolumeClaim:
+        claimName: munge-key
+
+# ── MariaDB ───────────────────────────────────────────────────────────────────
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: mariadb
+  labels:
+    app: slurm-cluster
+    role: database
+spec:
+  hostname: mariadb
+  containers:
+    - name: mariadb
+      image: docker.io/library/mariadb:10.11
+      env:
+        - name: MYSQL_ROOT_PASSWORD
+          value: rootpass
+        - name: MYSQL_DATABASE
+          value: slurm_acct_db
+        - name: MYSQL_USER
+          value: slurm
+        - name: MYSQL_PASSWORD
+          value: slurmdbpass
+      ports:
+        - containerPort: 3306
+      volumeMounts:
+        - name: mariadb-data
+          mountPath: /var/lib/mysql
+  volumes:
+    - name: mariadb-data
+      persistentVolumeClaim:
+        claimName: mariadb-data
+
+# ── SLURM Database Daemon ─────────────────────────────────────────────────────
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: slurmdbd
+  labels:
+    app: slurm-cluster
+    role: accounting
+spec:
+  hostname: slurmdbd
+  containers:
+    - name: slurmdbd
+      image: localhost/slurm-lab:latest
+      command: ["/usr/local/bin/docker-entrypoint.sh", "slurmdbd"]
+      ports:
+        - containerPort: 6819
+      volumeMounts:
+        - name: munge-key
+          mountPath: /etc/munge
+        - name: slurm-logs
+          mountPath: /var/log/slurm
+  volumes:
+    - name: munge-key
+      persistentVolumeClaim:
+        claimName: munge-key
+    - name: slurm-logs
+      persistentVolumeClaim:
+        claimName: slurm-logs
+
+# ── SLURM Controller ──────────────────────────────────────────────────────────
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: slurmctld
+  labels:
+    app: slurm-cluster
+    role: controller
+spec:
+  hostname: slurmctld
+  containers:
+    - name: slurmctld
+      image: localhost/slurm-lab:latest
+      command: ["/usr/local/bin/docker-entrypoint.sh", "slurmctld"]
+      ports:
+        - containerPort: 6817
+      volumeMounts:
+        - name: munge-key
+          mountPath: /etc/munge
+        - name: slurm-logs
+          mountPath: /var/log/slurm
+        - name: shared-jobs
+          mountPath: /data/slurm-jobs
+        - name: slurmctld-state
+          mountPath: /var/spool/slurmctld
+  volumes:
+    - name: munge-key
+      persistentVolumeClaim:
+        claimName: munge-key
+    - name: slurm-logs
+      persistentVolumeClaim:
+        claimName: slurm-logs
+    - name: shared-jobs
+      persistentVolumeClaim:
+        claimName: shared-jobs
+    - name: slurmctld-state
+      persistentVolumeClaim:
+        claimName: slurmctld-state
+
+# ── Compute Node 01 ───────────────────────────────────────────────────────────
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: node01
+  labels:
+    app: slurm-cluster
+    role: compute
+spec:
+  hostname: node01
+  containers:
+    - name: node01
+      image: localhost/slurm-lab:latest
+      command: ["/usr/local/bin/docker-entrypoint.sh", "slurmd"]
+      ports:
+        - containerPort: 6818
+      volumeMounts:
+        - name: munge-key
+          mountPath: /etc/munge
+        - name: slurm-logs
+          mountPath: /var/log/slurm
+        - name: shared-jobs
+          mountPath: /data/slurm-jobs
+  volumes:
+    - name: munge-key
+      persistentVolumeClaim:
+        claimName: munge-key
+    - name: slurm-logs
+      persistentVolumeClaim:
+        claimName: slurm-logs
+    - name: shared-jobs
+      persistentVolumeClaim:
+        claimName: shared-jobs
+
+# ── Compute Node 02 ───────────────────────────────────────────────────────────
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: node02
+  labels:
+    app: slurm-cluster
+    role: compute
+spec:
+  hostname: node02
+  containers:
+    - name: node02
+      image: localhost/slurm-lab:latest
+      command: ["/usr/local/bin/docker-entrypoint.sh", "slurmd"]
+      ports:
+        - containerPort: 6818
+      volumeMounts:
+        - name: munge-key
+          mountPath: /etc/munge
+        - name: slurm-logs
+          mountPath: /var/log/slurm
+        - name: shared-jobs
+          mountPath: /data/slurm-jobs
+  volumes:
+    - name: munge-key
+      persistentVolumeClaim:
+        claimName: munge-key
+    - name: slurm-logs
+      persistentVolumeClaim:
+        claimName: slurm-logs
+    - name: shared-jobs
+      persistentVolumeClaim:
+        claimName: shared-jobs

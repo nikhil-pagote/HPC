@@ -1,0 +1,57 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(podman *)",
+      "Bash(podman build*)",
+      "Bash(podman play kube*)",
+      "Bash(podman exec*)",
+      "Bash(podman logs*)",
+      "Bash(podman pod*)",
+      "Bash(podman volume*)",
+      "Bash(podman images*)",
+      "Bash(./build.sh*)",
+      "Bash(find /home/nikhil/Documents/HPC*)",
+      "Bash(ls*)",
+      "Bash(cat*)",
+      "Bash(tail*)",
+      "Bash(chmod +x*)"
+    ],
+    "deny": [
+      "Bash(podman play kube * --down)"
+    ]
+  },
+
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/nikhil/Documents/HPC/.claude/hooks/on-config-edit.sh"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/nikhil/Documents/HPC/.claude/hooks/on-job-submit.sh"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/nikhil/Documents/HPC/.claude/hooks/on-stop.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
